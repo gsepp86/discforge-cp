@@ -1,6 +1,6 @@
 [package]
 name = "discforge-cp"
-version = "1.0.0"
+version = "1.1.0"
 edition = "2021"
 description = "Discforge CP: masterizzatore ISO, dati e copia disco per Windows"
 license = "MIT"
@@ -8,6 +8,15 @@ license = "MIT"
 [dependencies]
 eframe = "0.29"
 rfd = "0.15"
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_Storage_FileSystem",
+    "Win32_Storage_Imapi",
+    "Win32_System_Com",
+    "Win32_UI_Shell",
+] }
 
 [profile.release]
 opt-level = 3

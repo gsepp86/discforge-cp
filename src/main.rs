@@ -2,6 +2,8 @@
 
 mod burn;
 mod disc;
+mod imapi;
+mod iso;
 
 use burn::{BurnJob, BurnMsg, Sorgente};
 use eframe::egui;
@@ -10,6 +12,7 @@ use std::path::PathBuf;
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// Margine stimato per le strutture del file system (tabelle, metadati).
 const OVERHEAD: f64 = 1.03;
+const ROSSO: egui::Color32 = egui::Color32::from_rgb(230, 90, 90);
 
 #[derive(Clone, Copy, PartialEq)]
 enum Supporto {
@@ -43,6 +46,7 @@ impl Supporto {
 enum Modalita {
     Dati,
     Immagine,
+    Modifica,
     Copia,
 }
 
@@ -64,7 +68,7 @@ impl FileSystem {
 #[derive(PartialEq)]
 enum Stato {
     Pronto,
-    Masterizzando,
+    Lavorando,
     Completato,
     Errore(String),
 }
@@ -91,6 +95,10 @@ struct App {
     mostra_impostazioni: bool,
     modalita: Modalita,
     supporto: Supporto,
+    // Masterizzatori
+    masterizzatori: Vec<burn::Masterizzatore>,
+    master_idx: usize,
+    stato_supporto: String,
     // Modalità immagine
     iso: Option<PathBuf>,
     dimensione_iso: u64,
@@ -99,10 +107,14 @@ struct App {
     etichetta: String,
     filesystem: FileSystem,
     multisessione: bool,
+    verifica: bool,
+    // Modalità modifica ISO
+    iso_sorgente: Option<PathBuf>,
+    cartella_lavoro: Option<PathBuf>,
+    voci_iso: Vec<(iso::Voce, bool)>,
+    iso_joliet: bool,
     // Modalità copia disco
-    unita: Vec<String>,
-    unita_idx: usize,
-    verifica_copia: bool,
+    sorgente_copia: Option<PathBuf>,
     // Stato della masterizzazione
     job: Option<BurnJob>,
     progresso: f32,
@@ -115,31 +127,67 @@ struct App {
 
 impl Default for App {
     fn default() -> Self {
-        Self {
+        let mut app = Self {
             tema_scuro: true,
             mostra_impostazioni: false,
             modalita: Modalita::Dati,
             supporto: Supporto::Dvd,
+            masterizzatori: Vec::new(),
+            master_idx: 0,
+            stato_supporto: String::new(),
             iso: None,
             dimensione_iso: 0,
             voci: Vec::new(),
             etichetta: "DISCFORGE".into(),
             filesystem: FileSystem::Iso9660Joliet,
             multisessione: false,
-            unita: burn::unita_ottiche(),
-            unita_idx: 0,
-            verifica_copia: true,
+            verifica: true,
+            iso_sorgente: None,
+            cartella_lavoro: None,
+            voci_iso: Vec::new(),
+            iso_joliet: false,
+            sorgente_copia: None,
             job: None,
             progresso: 0.0,
             fase: String::new(),
             stato: Stato::Pronto,
             disco_angolo: 0.0,
             disco_velocita: 0.0,
-        }
+        };
+        app.aggiorna_masterizzatori();
+        app
     }
 }
 
 impl App {
+    fn aggiorna_masterizzatori(&mut self) {
+        self.masterizzatori = burn::masterizzatori();
+        if self.master_idx >= self.masterizzatori.len() {
+            self.master_idx = 0;
+        }
+        self.aggiorna_stato_supporto();
+    }
+
+    fn aggiorna_stato_supporto(&mut self) {
+        self.stato_supporto = match self.masterizzatori.get(self.master_idx) {
+            Some(m) => burn::stato_supporto(&m.id).unwrap_or_default(),
+            None => String::new(),
+        };
+    }
+
+    fn masterizzatore(&self) -> Option<String> {
+        self.masterizzatori
+            .get(self.master_idx)
+            .map(|m| m.id.clone())
+    }
+
+    fn nome_masterizzatore(&self) -> String {
+        self.masterizzatori
+            .get(self.master_idx)
+            .map(|m| m.nome.clone())
+            .unwrap_or_else(|| "nessuno".into())
+    }
+
     fn seleziona_iso(&mut self) {
         if let Some(percorso) = rfd::FileDialog::new()
             .add_filter("Immagini ISO", &["iso"])
@@ -171,7 +219,12 @@ impl App {
         }
         let byte = burn::dimensione(&percorso);
         let cartella = percorso.is_dir();
-        self.voci.push(Voce { percorso, cartella, byte, selezionata: false });
+        self.voci.push(Voce {
+            percorso,
+            cartella,
+            byte,
+            selezionata: false,
+        });
         self.stato = Stato::Pronto;
     }
 
@@ -183,11 +236,141 @@ impl App {
         self.voci.iter().map(|v| v.byte).sum()
     }
 
+    fn totale_iso(&self) -> u64 {
+        self.voci_iso
+            .iter()
+            .filter(|(v, _)| !v.cartella)
+            .map(|(v, _)| v.byte)
+            .sum()
+    }
+
+    /// Cartella di lavoro per la modifica di un'immagine.
+    fn cartella_lavoro_nuova(&self) -> PathBuf {
+        std::env::temp_dir().join(format!("discforge-{}", std::process::id()))
+    }
+
+    fn apri_iso_modifica(&mut self) {
+        let Some(percorso) = rfd::FileDialog::new()
+            .add_filter("Immagini ISO", &["iso"])
+            .pick_file()
+        else {
+            return;
+        };
+        let lavoro = self.cartella_lavoro_nuova();
+        let _ = std::fs::remove_dir_all(&lavoro);
+        match iso::estrai(&percorso, &lavoro) {
+            Ok(contenuto) => {
+                self.etichetta = iso::etichetta_valida(&contenuto.etichetta);
+                self.iso_sorgente = Some(percorso);
+                self.cartella_lavoro = Some(lavoro);
+                self.iso_joliet = contenuto.joliet;
+                self.voci_iso = contenuto
+                    .voci
+                    .into_iter()
+                    .map(|v| (v, false))
+                    .collect();
+                self.dimensione_iso = 0;
+                self.stato = Stato::Pronto;
+            }
+            Err(e) => self.stato = Stato::Errore(e),
+        }
+    }
+
+    fn rimuovi_da_iso(&mut self) {
+        let Some(cartella) = self.cartella_lavoro.clone() else {
+            return;
+        };
+        let da_togliere: Vec<String> = self
+            .voci_iso
+            .iter()
+            .filter(|(_, sel)| *sel)
+            .map(|(v, _)| v.percorso.clone())
+            .collect();
+        if da_togliere.is_empty() {
+            return;
+        }
+        for voce in &da_togliere {
+            let target = cartella.join(voce.replace('/', std::path::MAIN_SEPARATOR_STR));
+            let esito = if target.is_dir() {
+                std::fs::remove_dir_all(&target)
+            } else {
+                std::fs::remove_file(&target)
+            };
+            if let Err(e) = esito {
+                self.stato = Stato::Errore(format!("Impossibile rimuovere {voce}: {e}"));
+                return;
+            }
+        }
+        self.voci_iso.retain(|(v, sel)| {
+            let tolta = da_togliere
+                .iter()
+                .any(|r| v.percorso == *r || v.percorso.starts_with(&format!("{r}/")));
+            *sel && !tolta
+        });
+        self.voci_iso = iso::elenca_cartella(&cartella)
+            .into_iter()
+            .map(|v| (v, false))
+            .collect();
+        self.stato = Stato::Pronto;
+    }
+
+    fn aggiungi_a_iso(&mut self, percorsi: Vec<PathBuf>) {
+        let Some(cartella) = self.cartella_lavoro.clone() else {
+            return;
+        };
+        for percorso in percorsi {
+            let nome = match percorso.file_name() {
+                Some(n) => n.to_os_string(),
+                None => continue,
+            };
+            if let Err(e) = burn::copia_in(&percorso, &cartella.join(nome)) {
+                self.stato = Stato::Errore(e);
+                return;
+            }
+        }
+        self.voci_iso = iso::elenca_cartella(&cartella)
+            .into_iter()
+            .map(|v| (v, false))
+            .collect();
+        self.stato = Stato::Pronto;
+    }
+
+    fn salva_iso(&mut self) {
+        let Some(cartella) = self.cartella_lavoro.clone() else {
+            return;
+        };
+        let nome_suggerito = self
+            .iso_sorgente
+            .as_ref()
+            .and_then(|p| p.file_stem())
+            .map(|n| format!("{} modificata.iso", n.to_string_lossy()))
+            .unwrap_or_else(|| "discforge.iso".into());
+        let Some(destinazione) = rfd::FileDialog::new()
+            .add_filter("Immagini ISO", &["iso"])
+            .set_file_name(nome_suggerito)
+            .save_file()
+        else {
+            return;
+        };
+        self.job = Some(BurnJob::start(
+            Sorgente::SalvaIso {
+                cartella,
+                etichetta: self.etichetta.trim().to_string(),
+                destinazione,
+            },
+            String::new(),
+        ));
+        self.progresso = 0.0;
+        self.fase = String::new();
+        self.stato = Stato::Lavorando;
+    }
+
     /// Spazio che la masterizzazione occuperà sul disco.
     fn occupato(&self) -> u64 {
         match self.modalita {
             Modalita::Immagine => self.dimensione_iso,
             Modalita::Dati => (self.totale_dati() as f64 * OVERHEAD) as u64,
+            Modalita::Modifica => (self.totale_iso() as f64 * OVERHEAD) as u64,
             Modalita::Copia => 0,
         }
     }
@@ -196,11 +379,17 @@ impl App {
         match self.modalita {
             Modalita::Immagine => self.iso.is_some(),
             Modalita::Dati => !self.voci.is_empty() && !self.etichetta.trim().is_empty(),
-            Modalita::Copia => !self.unita.is_empty(),
+            Modalita::Modifica => {
+                self.cartella_lavoro.is_some()
+                    && !self.voci_iso.is_empty()
+                    && !self.etichetta.trim().is_empty()
+            }
+            Modalita::Copia => self.sorgente_copia.is_some(),
         }
     }
 
     fn avvia(&mut self) {
+        let etichetta = self.etichetta.trim().to_string();
         let sorgente = match self.modalita {
             Modalita::Immagine => match &self.iso {
                 Some(p) => Sorgente::Immagine(p.clone()),
@@ -208,22 +397,42 @@ impl App {
             },
             Modalita::Dati => Sorgente::Dati {
                 voci: self.voci.iter().map(|v| v.percorso.clone()).collect(),
-                etichetta: self.etichetta.trim().to_string(),
+                etichetta,
                 multisessione: self.multisessione,
                 udf: self.filesystem == FileSystem::Udf,
+                verifica: self.verifica,
             },
-            Modalita::Copia => match self.unita.get(self.unita_idx) {
-                Some(u) => Sorgente::Copia {
-                    unita: u.clone(),
-                    verifica: self.verifica_copia,
+            Modalita::Modifica => match &self.cartella_lavoro {
+                Some(c) => Sorgente::Cartella {
+                    cartella: c.clone(),
+                    etichetta,
+                    udf: false,
+                    multisessione: false,
+                    verifica: self.verifica,
+                },
+                None => return,
+            },
+            Modalita::Copia => match &self.sorgente_copia {
+                Some(s) => Sorgente::Copia {
+                    sorgente: s.clone(),
+                    etichetta: if etichetta.is_empty() {
+                        "COPIA".into()
+                    } else {
+                        etichetta
+                    },
+                    verifica: self.verifica,
                 },
                 None => return,
             },
         };
-        self.job = Some(BurnJob::start(sorgente));
+        let Some(master) = self.masterizzatore() else {
+            self.stato = Stato::Errore("Nessun masterizzatore selezionato".into());
+            return;
+        };
+        self.job = Some(BurnJob::start(sorgente, master));
         self.progresso = 0.0;
         self.fase = String::new();
-        self.stato = Stato::Masterizzando;
+        self.stato = Stato::Lavorando;
     }
 
     fn annulla(&mut self) {
@@ -253,6 +462,7 @@ impl App {
         }
         if termina {
             self.job = None;
+            self.aggiorna_stato_supporto();
         }
     }
 }
@@ -282,8 +492,7 @@ impl eframe::App for App {
         let in_corso = self.job.is_some();
         let velocita_target = if in_corso { 10.0 } else { 0.0 };
         self.disco_velocita += (velocita_target - self.disco_velocita) * (dt * 3.0).min(1.0);
-        self.disco_angolo =
-            (self.disco_angolo + self.disco_velocita * dt) % std::f32::consts::TAU;
+        self.disco_angolo = (self.disco_angolo + self.disco_velocita * dt) % std::f32::consts::TAU;
         if in_corso || self.disco_velocita > 0.01 {
             ctx.request_repaint();
         }
@@ -295,6 +504,7 @@ impl eframe::App for App {
         egui::TopBottomPanel::top("barra").show(ctx, |ui| {
             ui.horizontal(|ui| {
                 ui.heading("Discforge CP");
+                ui.weak(format!("v{VERSION}"));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui
                         .button("\u{2699}")
@@ -313,9 +523,50 @@ impl eframe::App for App {
             });
             ui.add_space(6.0);
 
+            // Scelta del masterizzatore: letta dal sistema con IMAPI2.
+            ui.horizontal(|ui| {
+                ui.label("Masterizzatore:");
+                if self.masterizzatori.is_empty() {
+                    ui.colored_label(ROSSO, "nessuno rilevato");
+                } else {
+                    let attuale = self.masterizzatori[self.master_idx].nome.clone();
+                    let mut scelta = self.master_idx;
+                    egui::ComboBox::from_id_salt("masterizzatore")
+                        .selected_text(attuale)
+                        .show_ui(ui, |ui| {
+                            for (i, m) in self.masterizzatori.iter().enumerate() {
+                                ui.selectable_value(&mut scelta, i, m.nome.as_str());
+                            }
+                        });
+                    if scelta != self.master_idx {
+                        self.master_idx = scelta;
+                        self.aggiorna_stato_supporto();
+                    }
+                }
+                if ui
+                    .add_enabled(!in_corso, egui::Button::new("Aggiorna"))
+                    .on_hover_text("Cerca di nuovo i masterizzatori collegati")
+                    .clicked()
+                {
+                    self.aggiorna_masterizzatori();
+                }
+            });
+            if self.masterizzatori.is_empty() {
+                ui.colored_label(
+                    ROSSO,
+                    "Nessun masterizzatore trovato. Controlla che l'unità sia collegata \
+                     e accesa, inserisci un disco e premi Aggiorna.",
+                );
+            } else if !self.stato_supporto.is_empty() {
+                ui.weak(&self.stato_supporto);
+            }
+
+            ui.separator();
+
             ui.horizontal(|ui| {
                 ui.selectable_value(&mut self.modalita, Modalita::Dati, "Dati");
                 ui.selectable_value(&mut self.modalita, Modalita::Immagine, "Immagine ISO");
+                ui.selectable_value(&mut self.modalita, Modalita::Modifica, "Modifica ISO");
                 ui.selectable_value(&mut self.modalita, Modalita::Copia, "Copia disco");
             });
             ui.separator();
@@ -332,6 +583,7 @@ impl eframe::App for App {
                         ui.monospace(p.display().to_string());
                         ui.label(format!("Dimensione: {}", formato_byte(self.dimensione_iso)));
                     }
+                    ui.weak("L'immagine viene scritta sul disco così com'è.");
                 }
                 Modalita::Dati => {
                     ui.horizontal(|ui| {
@@ -357,7 +609,7 @@ impl eframe::App for App {
                     });
 
                     egui::ScrollArea::vertical()
-                        .max_height(150.0)
+                        .max_height(140.0)
                         .auto_shrink([false, true])
                         .show(ui, |ui| {
                             if self.voci.is_empty() {
@@ -365,11 +617,8 @@ impl eframe::App for App {
                             }
                             for v in self.voci.iter_mut() {
                                 let icona = if v.cartella { "[DIR]" } else { "[FILE]" };
-                                let testo = format!(
-                                    "{icona} {}  ({})",
-                                    v.nome(),
-                                    formato_byte(v.byte)
-                                );
+                                let testo =
+                                    format!("{icona} {}  ({})", v.nome(), formato_byte(v.byte));
                                 ui.checkbox(&mut v.selezionata, testo);
                             }
                         });
@@ -379,62 +628,118 @@ impl eframe::App for App {
                         formato_byte(self.totale_dati()),
                         self.voci.len()
                     ));
+                }
+                Modalita::Modifica => {
+                    ui.horizontal(|ui| {
+                        if ui
+                            .add_enabled(!in_corso, egui::Button::new("Apri ISO..."))
+                            .clicked()
+                        {
+                            self.apri_iso_modifica();
+                        }
+                        let aperta = self.cartella_lavoro.is_some();
+                        if ui
+                            .add_enabled(
+                                aperta && !in_corso,
+                                egui::Button::new("Aggiungi file..."),
+                            )
+                            .clicked()
+                        {
+                            if let Some(percorsi) = rfd::FileDialog::new().pick_files() {
+                                self.aggiungi_a_iso(percorsi);
+                            }
+                        }
+                        if ui
+                            .add_enabled(
+                                aperta && !in_corso,
+                                egui::Button::new("Aggiungi cartella..."),
+                            )
+                            .clicked()
+                        {
+                            if let Some(p) = rfd::FileDialog::new().pick_folder() {
+                                self.aggiungi_a_iso(vec![p]);
+                            }
+                        }
+                        let selezionate = self.voci_iso.iter().any(|(_, s)| *s);
+                        if ui
+                            .add_enabled(
+                                aperta && !in_corso && selezionate,
+                                egui::Button::new("Rimuovi"),
+                            )
+                            .clicked()
+                        {
+                            self.rimuovi_da_iso();
+                        }
+                    });
 
-                    ui.add_space(6.0);
-                    ui.horizontal(|ui| {
-                        ui.label("Etichetta disco:");
-                        ui.add(
-                            egui::TextEdit::singleline(&mut self.etichetta)
-                                .char_limit(32)
-                                .desired_width(200.0),
-                        );
-                    });
-                    ui.horizontal(|ui| {
-                        ui.label("File system:");
-                        egui::ComboBox::from_id_salt("filesystem")
-                            .selected_text(self.filesystem.nome())
-                            .show_ui(ui, |ui| {
-                                ui.selectable_value(
-                                    &mut self.filesystem,
-                                    FileSystem::Iso9660Joliet,
-                                    FileSystem::Iso9660Joliet.nome(),
-                                );
-                                ui.selectable_value(
-                                    &mut self.filesystem,
-                                    FileSystem::Udf,
-                                    FileSystem::Udf.nome(),
-                                );
+                    if let (Some(origine), Some(lavoro)) =
+                        (&self.iso_sorgente, &self.cartella_lavoro)
+                    {
+                        ui.weak(format!(
+                            "Immagine aperta: {} - nomi {} (copia di lavoro in {})",
+                            origine.display(),
+                            if self.iso_joliet {
+                                "Joliet"
+                            } else {
+                                "ISO 9660, senza Joliet"
+                            },
+                            lavoro.display()
+                        ));
+                        let files = self.voci_iso.iter().filter(|(v, _)| !v.cartella).count();
+                        let cartelle = self.voci_iso.len() - files;
+                        egui::ScrollArea::vertical()
+                            .max_height(150.0)
+                            .auto_shrink([false, true])
+                            .show(ui, |ui| {
+                                if self.voci_iso.is_empty() {
+                                    ui.weak("L'immagine non contiene elementi.");
+                                }
+                                for (voce, selezionata) in self.voci_iso.iter_mut() {
+                                    let testo = if voce.cartella {
+                                        format!("[DIR] {}", voce.percorso)
+                                    } else {
+                                        format!(
+                                            "[FILE] {}  ({})",
+                                            voce.percorso,
+                                            formato_byte(voce.byte)
+                                        )
+                                    };
+                                    ui.checkbox(selezionata, testo);
+                                }
                             });
-                    });
-                    ui.checkbox(&mut self.multisessione, "Multisessione")
-                        .on_hover_text(
-                            "Aggiunge una nuova sessione a un disco già scritto, \
-                             senza cancellare le sessioni precedenti.",
+                        ui.label(format!(
+                            "Contenuto: {} file, {} cartelle, {}",
+                            files,
+                            cartelle,
+                            formato_byte(self.totale_iso())
+                        ));
+                    } else {
+                        ui.weak(
+                            "Apri un'immagine ISO per vederne il contenuto. Puoi togliere \
+                             o aggiungere file e poi salvarla o masterizzarla.",
                         );
+                    }
                 }
                 Modalita::Copia => {
-                    if self.unita.is_empty() {
-                        ui.colored_label(
-                            egui::Color32::from_rgb(230, 90, 90),
-                            "Nessuna unità ottica rilevata",
-                        );
-                    } else {
-                        ui.horizontal(|ui| {
-                            ui.label("Unità sorgente:");
-                            let attuale = self.unita[self.unita_idx].clone();
-                            egui::ComboBox::from_id_salt("unita")
-                                .selected_text(attuale)
-                                .show_ui(ui, |ui| {
-                                    for (i, nome) in self.unita.iter().enumerate() {
-                                        ui.selectable_value(&mut self.unita_idx, i, nome.as_str());
-                                    }
-                                });
-                        });
-                    }
-                    ui.checkbox(&mut self.verifica_copia, "Verifica dopo la copia");
+                    ui.horizontal(|ui| {
+                        ui.label("Disco sorgente:");
+                        if ui
+                            .add_enabled(!in_corso, egui::Button::new("Sfoglia..."))
+                            .clicked()
+                        {
+                            if let Some(p) = rfd::FileDialog::new().pick_folder() {
+                                self.sorgente_copia = Some(p);
+                                self.stato = Stato::Pronto;
+                            }
+                        }
+                    });
+                    match &self.sorgente_copia {
+                        Some(p) => ui.monospace(p.display().to_string()),
+                        None => ui.weak("Scegli l'unità del disco da copiare, per esempio D:\\."),
+                    };
                     ui.weak(
-                        "Inserisci il disco sorgente, poi il disco vuoto di destinazione \
-                         nel supporto scelto sotto.",
+                        "I file del disco sorgente vengono scritti sul disco vuoto \
+                         del masterizzatore scelto sopra. I dischi audio non sono supportati.",
                     );
                 }
             }
@@ -445,7 +750,7 @@ impl eframe::App for App {
                     ui.label("Spazio:");
                     let frazione = (occupato as f32 / capacita as f32).min(1.0);
                     let colore = if troppo_grande {
-                        egui::Color32::from_rgb(230, 90, 90)
+                        ROSSO
                     } else {
                         egui::Color32::from_rgb(90, 170, 230)
                     };
@@ -460,28 +765,73 @@ impl eframe::App for App {
                             )),
                     );
                 });
+                ui.horizontal(|ui| {
+                    ui.label("Supporto:");
+                    egui::ComboBox::from_id_salt("supporto")
+                        .selected_text(self.supporto.nome())
+                        .show_ui(ui, |ui| {
+                            for s in [Supporto::Cd, Supporto::Dvd, Supporto::DvdDl, Supporto::Bd] {
+                                ui.selectable_value(&mut self.supporto, s, s.nome());
+                            }
+                        });
+                });
             }
-            ui.horizontal(|ui| {
-                ui.label("Supporto:");
-                egui::ComboBox::from_id_salt("supporto")
-                    .selected_text(self.supporto.nome())
-                    .show_ui(ui, |ui| {
-                        for s in [Supporto::Cd, Supporto::Dvd, Supporto::DvdDl, Supporto::Bd] {
-                            ui.selectable_value(&mut self.supporto, s, s.nome());
-                        }
-                    });
-            });
+
+            // Etichetta e opzioni di scrittura.
+            if self.modalita != Modalita::Copia {
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    ui.label("Etichetta disco:");
+                    ui.add_enabled(
+                        self.modalita != Modalita::Immagine,
+                        egui::TextEdit::singleline(&mut self.etichetta)
+                            .char_limit(32)
+                            .desired_width(180.0),
+                    );
+                });
+            }
+            if self.modalita == Modalita::Dati {
+                ui.horizontal(|ui| {
+                    ui.label("File system:");
+                    egui::ComboBox::from_id_salt("filesystem")
+                        .selected_text(self.filesystem.nome())
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(
+                                &mut self.filesystem,
+                                FileSystem::Iso9660Joliet,
+                                FileSystem::Iso9660Joliet.nome(),
+                            );
+                            ui.selectable_value(
+                                &mut self.filesystem,
+                                FileSystem::Udf,
+                                FileSystem::Udf.nome(),
+                            );
+                        });
+                });
+                ui.checkbox(&mut self.multisessione, "Multisessione").on_hover_text(
+                    "Aggiunge una nuova sessione a un disco già scritto, \
+                     senza cancellare le sessioni precedenti.",
+                );
+            }
+            if self.modalita != Modalita::Immagine {
+                ui.checkbox(&mut self.verifica, "Verifica dopo la scrittura");
+            }
 
             if troppo_grande {
                 ui.colored_label(
-                    egui::Color32::from_rgb(230, 90, 90),
+                    ROSSO,
                     "I dati non entrano nel supporto selezionato",
                 );
             }
 
             ui.add_space(10.0);
             ui.horizontal(|ui| {
-                let puo_avviare = self.pronto() && !in_corso && !troppo_grande;
+                let serve_masterizzatore = self.modalita != Modalita::Modifica
+                    || self.cartella_lavoro.is_some();
+                let puo_avviare = self.pronto()
+                    && !in_corso
+                    && !troppo_grande
+                    && (!serve_masterizzatore || !self.masterizzatori.is_empty());
                 let etichetta_avvio = match self.modalita {
                     Modalita::Copia => "Copia",
                     _ => "Masterizza",
@@ -492,11 +842,24 @@ impl eframe::App for App {
                 {
                     self.avvia();
                 }
+                if self.modalita == Modalita::Modifica
+                    && ui
+                        .add_enabled(
+                            !in_corso && self.cartella_lavoro.is_some(),
+                            egui::Button::new("Salva ISO..."),
+                        )
+                        .clicked()
+                {
+                    self.salva_iso();
+                }
                 if ui
                     .add_enabled(in_corso, egui::Button::new("Annulla"))
                     .clicked()
                 {
                     self.annulla();
+                }
+                if self.modalita == Modalita::Modifica && self.cartella_lavoro.is_some() {
+                    ui.weak(format!("Disco: {}", self.nome_masterizzatore()));
                 }
             });
 
@@ -507,7 +870,7 @@ impl eframe::App for App {
 
             let testo = match &self.stato {
                 Stato::Pronto => "Pronto".to_string(),
-                Stato::Masterizzando => {
+                Stato::Lavorando => {
                     if self.fase.is_empty() {
                         "Avvio...".to_string()
                     } else {
@@ -539,15 +902,17 @@ impl eframe::App for App {
                 ui.label(format!("Versione {VERSION}"));
                 ui.add_space(6.0);
                 ui.label("Con Discforge CP puoi:");
+                ui.label("- scegliere il masterizzatore rilevato da Windows;");
                 ui.label("- masterizzare immagini ISO esistenti su CD, DVD o Blu-ray;");
                 ui.label("- creare dischi dati da singoli file o da intere cartelle;");
+                ui.label("- aprire una ISO, modificarla e salvarla o masterizzarla;");
                 ui.label("- scegliere il file system (ISO 9660 con Joliet oppure UDF);");
                 ui.label("- aggiungere una sessione a un disco già scritto (multisessione);");
-                ui.label("- copiare un disco ottico su un disco vuoto, con verifica opzionale;");
+                ui.label("- copiare i file di un disco ottico su un disco vuoto;");
                 ui.label("- controllare lo spazio disponibile prima di avviare la scrittura;");
                 ui.label("- seguire il progresso e annullare l'operazione in qualsiasi momento.");
                 ui.add_space(6.0);
-                ui.weak("Scritto in Rust con interfaccia egui.");
+                ui.weak("Scritto in Rust con interfaccia egui. Scrittura su disco con IMAPI2.");
             });
     }
 }
@@ -555,8 +920,8 @@ impl eframe::App for App {
 fn main() -> eframe::Result {
     let opzioni = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([540.0, 740.0])
-            .with_min_inner_size([460.0, 640.0]),
+            .with_inner_size([560.0, 820.0])
+            .with_min_inner_size([480.0, 700.0]),
         ..Default::default()
     };
 
