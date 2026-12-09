@@ -99,7 +99,11 @@ jobs:
 
       - name: Leggi la versione
         id: versione
-        run: echo "valore=$(grep -m1 '^version' Cargo.toml | cut -d'\"' -f2)" >> "$GITHUB_OUTPUT"
+        run: |
+          set -e
+          versione=$(sed -n 's/^version *= *"\(.*\)"/\1/p' Cargo.toml | head -n1)
+          echo "versione letta: $versione"
+          echo "valore=$versione" >> "$GITHUB_OUTPUT"
 
       - name: Scarica i file della build
         uses: actions/download-artifact@v4
