@@ -2,8 +2,7 @@ use eframe::egui::{self, Color32, Pos2, Shape, Stroke};
 use std::f32::consts::TAU;
 
 /// Disegna un disco che ruota. I riflessi arcobaleno scorrono sulla superficie.
-pub fn mostra(ui: &mut egui::Ui, angolo: f32, _attivo: bool) {
-    let dim = 180.0;
+pub fn mostra(ui: &mut egui::Ui, angolo: f32, dim: f32) {
     let (rect, _) = ui.allocate_exact_size(egui::vec2(dim, dim), egui::Sense::hover());
     let p = ui.painter_at(rect);
     let c = rect.center();

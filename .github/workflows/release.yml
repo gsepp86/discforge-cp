@@ -1,0 +1,136 @@
+name: Release
+
+on:
+  push:
+    tags: [ "v*" ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  windows:
+    name: Windows (exe + installer)
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout del codice
+        uses: actions/checkout@v4
+
+      - name: Installa la toolchain Rust stabile
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache delle dipendenze
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build release
+        run: cargo build --release --verbose
+
+      - name: Installa Inno Setup
+        run: choco install innosetup --no-progress -y
+
+      - name: Crea l'installer
+        run: '& "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" installer\discforge-cp.iss'
+
+      - name: Prepara i file
+        shell: bash
+        run: |
+          mkdir -p dist
+          cp target/release/discforge-cp.exe dist/
+          cp assets/discforge.ico dist/
+          ls -l dist
+
+      - name: Pubblica i file della build
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-dist
+          path: dist/*
+          if-no-files-found: error
+
+  linux:
+    name: Linux (pacchetto .deb)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout del codice
+        uses: actions/checkout@v4
+
+      - name: Installa le librerie di sistema
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libxkbcommon-dev libxkbcommon-x11-dev \
+            libx11-dev libxi-dev libxcursor-dev libxrandr-dev \
+            libwayland-dev libgl1-mesa-dev libegl1-mesa-dev
+
+      - name: Installa la toolchain Rust stabile
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache delle dipendenze
+        uses: Swatinem/rust-cache@v2
+
+      - name: Installa cargo-deb
+        run: cargo install cargo-deb --locked
+
+      - name: Crea il pacchetto deb
+        run: |
+          mkdir -p dist
+          cargo deb --no-strip --output dist/
+          ls -l dist
+
+      - name: Pubblica il pacchetto
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-dist
+          path: dist/*.deb
+          if-no-files-found: error
+
+  release:
+    name: Pubblica la release
+    needs: [ windows, linux ]
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout del codice
+        uses: actions/checkout@v4
+
+      - name: Leggi la versione
+        id: versione
+        run: echo "valore=$(grep -m1 '^version' Cargo.toml | cut -d'\"' -f2)" >> "$GITHUB_OUTPUT"
+
+      - name: Scarica i file della build
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Elenca i file
+        run: ls -l dist
+
+      - name: Crea la release GitHub
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ steps.versione.outputs.valore }}
+          name: Discforge CP v${{ steps.versione.outputs.valore }}
+          files: dist/*
+          fail_on_unmatched_files: true
+          body: |
+            ## Discforge CP v${{ steps.versione.outputs.valore }}
+
+            ### Novità
+            - Interfaccia compatta, pensata per l'uso in orizzontale.
+            - Nuovo disco: opzioni a sinistra e file da masterizzare a destra.
+            - Nuova icona dell'app, usata anche dal programma e dall'installer.
+            - Installer per Windows e pacchetto `.deb` per Linux.
+
+            ### File
+            - `DiscforgeCP-*-setup.exe`: installer per Windows 10 e 11.
+            - `discforge-cp.exe`: eseguibile singolo per Windows.
+            - `discforge-cp_*_amd64.deb`: pacchetto per Linux (Debian e Ubuntu).
+
+            ### Note
+            La masterizzazione dei dischi funziona solo su Windows, con IMAPI2.
+            Su Linux il programma apre e modifica le immagini ISO e salva nuove ISO.

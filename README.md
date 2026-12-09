@@ -1,11 +1,15 @@
-# Discforge CP 1.1
+# Discforge CP 1.2
 
-Discforge CP è un masterizzatore per Windows scritto in Rust.
+Discforge CP è un masterizzatore di dischi scritto in Rust. Masterizza su Windows con
+IMAPI2; su Linux legge e scrive le immagini ISO.
 
 ## Funzioni
 - **Rilevamento dei masterizzatori** con IMAPI2: l'elenco delle unità arriva da Windows,
   insieme allo stato del disco inserito (spazio libero e spazio totale). Il pulsante
   *Aggiorna* ripete la ricerca.
+- Interfaccia compatta, pensata per l'uso in orizzontale.
+- Modalità **Nuovo disco** in due colonne: le opzioni a sinistra, i file da masterizzare
+  a destra con l'elenco completo.
 - Modalità **Dati**: aggiunta di file e cartelle, calcolo della dimensione, etichetta del disco,
   scelta del file system (ISO 9660 + Joliet oppure UDF), opzione multisessione e verifica.
 - Modalità **Immagine ISO**: masterizzazione di file .iso esistenti, scritti così come sono.
@@ -18,10 +22,12 @@ Discforge CP è un masterizzatore per Windows scritto in Rust.
 - Impostazioni (ingranaggio in alto a destra): tema chiaro/scuro e sezione Info.
 
 ## Stato
-La scrittura dei dischi è reale: usa IMAPI2 (`IFileSystemImage`, `IDiscFormat2Data`,
-`IDiscFormat2RawCD`) tramite le API di Windows. Servono Windows e un masterizzatore collegato.
+La scrittura dei dischi è reale solo su Windows: usa IMAPI2 (`IFileSystemImage`,
+`IDiscFormat2Data`, `IDiscFormat2RawCD`) tramite le API di Windows. Serve un masterizzatore
+collegato. Su Linux il programma si avvia, apre e modifica le ISO e salva nuove ISO; la
+scrittura su disco mostra un messaggio di errore.
 
-La lettura e la scrittura delle immagini ISO sono invece in Rust puro (`src/iso.rs`):
+La lettura e la scrittura delle immagini ISO sono in Rust puro (`src/iso.rs`):
 ISO 9660 livello 1 con estensione Joliet, fino a 4096 settori di tabelle e file fino a 4 GB.
 La lettura preferisce Joliet, quindi i nomi lunghi e gli spazi sono conservati se l'immagine
 ha Joliet; una ISO solo ISO 9660 mostra i nomi 8.3.
@@ -31,8 +37,21 @@ Limiti noti:
 - La copia disco copia i file leggibili dal disco montato, non i settori grezzi.
 - Per una ISO più grande di 4 GB per singolo file servirebbe UDF.
 
+## Installazione
+- **Windows**: `DiscforgeCP-1.2.0-setup.exe` installa il programma, l'icona nel menu Start
+  e il collegamento sul desktop (facoltativo). In alternativa si può usare `discforge-cp.exe`.
+- **Linux (Debian e Ubuntu)**: `sudo apt install ./discforge-cp_1.2.0_amd64.deb`.
+
 ## Compilazione
     cargo run --release
 
-L'eseguibile è in `target/release/discforge-cp.exe`. La pipeline GitHub compila e pubblica
-l'eseguibile come artefatto `discforge-cp-windows`.
+L'eseguibile è in `target/release/discforge-cp.exe` su Windows e in
+`target/release/discforge-cp` su Linux.
+
+Gli installer si creano con:
+- Windows: `ISCC.exe installer\discforge-cp.iss` dopo `cargo build --release`;
+- Linux: `cargo deb` dopo `cargo build --release`.
+
+La pipeline GitHub `rust.yml` compila e prova il programma su Windows. La pipeline
+`release.yml` crea l'installer per Windows e il pacchetto `.deb` per Linux e li pubblica
+in una release GitHub quando arriva un tag `v*`.

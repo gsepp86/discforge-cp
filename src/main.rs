@@ -13,6 +13,9 @@ const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// Margine stimato per le strutture del file system (tabelle, metadati).
 const OVERHEAD: f64 = 1.03;
 const ROSSO: egui::Color32 = egui::Color32::from_rgb(230, 90, 90);
+const BLU: egui::Color32 = egui::Color32::from_rgb(90, 170, 230);
+/// Spazio riservato ai pulsanti in fondo alla colonna delle opzioni.
+const ALTEZZA_PULSANTI: f32 = 34.0;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Supporto {
@@ -301,12 +304,6 @@ impl App {
                 return;
             }
         }
-        self.voci_iso.retain(|(v, sel)| {
-            let tolta = da_togliere
-                .iter()
-                .any(|r| v.percorso == *r || v.percorso.starts_with(&format!("{r}/")));
-            *sel && !tolta
-        });
         self.voci_iso = iso::elenca_cartella(&cartella)
             .into_iter()
             .map(|v| (v, false))
@@ -465,6 +462,201 @@ impl App {
             self.aggiorna_stato_supporto();
         }
     }
+
+    fn testo_stato(&self) -> (String, egui::Color32) {
+        match &self.stato {
+            Stato::Pronto => ("Pronto".to_string(), egui::Color32::GRAY),
+            Stato::Lavorando => {
+                if self.fase.is_empty() {
+                    ("Avvio...".to_string(), BLU)
+                } else {
+                    (self.fase.clone(), BLU)
+                }
+            }
+            Stato::Completato => (
+                "Operazione completata".to_string(),
+                egui::Color32::from_rgb(110, 200, 120),
+            ),
+            Stato::Errore(e) => (format!("Errore: {e}"), ROSSO),
+        }
+    }
+
+    /// Pulsanti di avvio, salvataggio e annullamento, in una riga.
+    fn pulsanti_azione(&mut self, ui: &mut egui::Ui, in_corso: bool, troppo_grande: bool) {
+        let serve_masterizzatore =
+            self.modalita != Modalita::Modifica || self.cartella_lavoro.is_some();
+        let puo_avviare = self.pronto()
+            && !in_corso
+            && !troppo_grande
+            && (!serve_masterizzatore || !self.masterizzatori.is_empty());
+        let etichetta_avvio = match self.modalita {
+            Modalita::Copia => "Copia",
+            _ => "Masterizza",
+        };
+        if ui
+            .add_enabled(puo_avviare, egui::Button::new(etichetta_avvio))
+            .clicked()
+        {
+            self.avvia();
+        }
+        if self.modalita == Modalita::Modifica
+            && ui
+                .add_enabled(
+                    !in_corso && self.cartella_lavoro.is_some(),
+                    egui::Button::new("Salva ISO..."),
+                )
+                .clicked()
+        {
+            self.salva_iso();
+        }
+        if ui
+            .add_enabled(in_corso, egui::Button::new("Annulla"))
+            .clicked()
+        {
+            self.annulla();
+        }
+        if self.modalita == Modalita::Modifica && self.cartella_lavoro.is_some() {
+            ui.weak(format!("Disco: {}", self.nome_masterizzatore()));
+        }
+    }
+
+    /// Barra dello spazio occupato sul supporto scelto.
+    fn barra_spazio(&self, ui: &mut egui::Ui, occupato: u64, capacita: u64, troppo_grande: bool) {
+        let frazione = (occupato as f32 / capacita as f32).min(1.0);
+        let colore = if troppo_grande { ROSSO } else { BLU };
+        ui.add(
+            egui::ProgressBar::new(frazione)
+                .fill(colore)
+                .text(format!(
+                    "{} / {}",
+                    formato_byte(occupato),
+                    formato_byte(capacita)
+                )),
+        );
+        if troppo_grande {
+            ui.colored_label(ROSSO, "I dati non entrano nel supporto scelto");
+        }
+    }
+
+    /// Opzioni comuni: supporto, etichetta, spazio, verifica.
+    fn opzioni_condivise(
+        &mut self,
+        ui: &mut egui::Ui,
+        occupato: u64,
+        capacita: u64,
+        troppo_grande: bool,
+    ) {
+        if self.modalita != Modalita::Copia {
+            ui.horizontal(|ui| {
+                ui.label("Etichetta:");
+                ui.add_enabled(
+                    self.modalita != Modalita::Immagine,
+                    egui::TextEdit::singleline(&mut self.etichetta)
+                        .char_limit(32)
+                        .desired_width(140.0),
+                );
+            });
+            ui.horizontal(|ui| {
+                ui.label("Supporto:");
+                egui::ComboBox::from_id_salt("supporto")
+                    .selected_text(self.supporto.nome())
+                    .show_ui(ui, |ui| {
+                        for s in [Supporto::Cd, Supporto::Dvd, Supporto::DvdDl, Supporto::Bd] {
+                            ui.selectable_value(&mut self.supporto, s, s.nome());
+                        }
+                    });
+            });
+            self.barra_spazio(ui, occupato, capacita, troppo_grande);
+        }
+        if self.modalita == Modalita::Dati {
+            ui.horizontal(|ui| {
+                ui.label("File system:");
+                egui::ComboBox::from_id_salt("filesystem")
+                    .selected_text(self.filesystem.nome())
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(
+                            &mut self.filesystem,
+                            FileSystem::Iso9660Joliet,
+                            FileSystem::Iso9660Joliet.nome(),
+                        );
+                        ui.selectable_value(
+                            &mut self.filesystem,
+                            FileSystem::Udf,
+                            FileSystem::Udf.nome(),
+                        );
+                    });
+            });
+            ui.checkbox(&mut self.multisessione, "Multisessione").on_hover_text(
+                "Aggiunge una nuova sessione a un disco già scritto, \
+                 senza cancellare le sessioni precedenti.",
+            );
+        }
+        if self.modalita != Modalita::Immagine {
+            ui.checkbox(&mut self.verifica, "Verifica dopo la scrittura");
+        }
+    }
+
+    /// Riga in alto: disco animato, masterizzatore, modalità.
+    fn intestazione(&mut self, ui: &mut egui::Ui, in_corso: bool) {
+        ui.horizontal(|ui| {
+            disc::mostra(ui, self.disco_angolo, 88.0);
+            ui.add_space(8.0);
+            ui.vertical(|ui| {
+                ui.horizontal(|ui| {
+                    ui.label("Masterizzatore:");
+                    if self.masterizzatori.is_empty() {
+                        ui.colored_label(ROSSO, "nessuno");
+                    } else {
+                        let attuale = self.masterizzatori[self.master_idx].nome.clone();
+                        let mut scelta = self.master_idx;
+                        egui::ComboBox::from_id_salt("masterizzatore")
+                            .selected_text(attuale)
+                            .width(230.0)
+                            .show_ui(ui, |ui| {
+                                for (i, m) in self.masterizzatori.iter().enumerate() {
+                                    ui.selectable_value(&mut scelta, i, m.nome.as_str());
+                                }
+                            });
+                        if scelta != self.master_idx {
+                            self.master_idx = scelta;
+                            self.aggiorna_stato_supporto();
+                        }
+                    }
+                    if ui
+                        .add_enabled(!in_corso, egui::Button::new("Aggiorna"))
+                        .on_hover_text("Cerca di nuovo i masterizzatori collegati")
+                        .clicked()
+                    {
+                        self.aggiorna_masterizzatori();
+                    }
+                });
+
+                ui.add_space(2.0);
+                ui.horizontal(|ui| {
+                    ui.selectable_value(&mut self.modalita, Modalita::Dati, "Nuovo disco");
+                    ui.selectable_value(&mut self.modalita, Modalita::Immagine, "Immagine ISO");
+                    ui.selectable_value(&mut self.modalita, Modalita::Modifica, "Modifica ISO");
+                    ui.selectable_value(&mut self.modalita, Modalita::Copia, "Copia disco");
+                });
+
+                ui.add_space(2.0);
+                if self.masterizzatori.is_empty() {
+                    #[cfg(windows)]
+                    ui.colored_label(
+                        ROSSO,
+                        "Nessuna unità trovata. Controlla il collegamento e premi Aggiorna.",
+                    );
+                    #[cfg(not(windows))]
+                    ui.colored_label(
+                        ROSSO,
+                        "La masterizzazione è disponibile solo su Windows.",
+                    );
+                } else if !self.stato_supporto.is_empty() {
+                    ui.weak(&self.stato_supporto);
+                }
+            });
+        });
+    }
 }
 
 fn formato_byte(b: u64) -> String {
@@ -479,6 +671,13 @@ fn formato_byte(b: u64) -> String {
 
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.mostra(ctx);
+    }
+}
+
+impl App {
+    /// Disegna tutta l'interfaccia. Separata da `update` per poterla provare senza finestra.
+    fn mostra(&mut self, ctx: &egui::Context) {
         ctx.set_visuals(if self.tema_scuro {
             egui::Visuals::dark()
         } else {
@@ -502,6 +701,7 @@ impl eframe::App for App {
         let troppo_grande = occupato > capacita;
 
         egui::TopBottomPanel::top("barra").show(ctx, |ui| {
+            ui.add_space(1.0);
             ui.horizontal(|ui| {
                 ui.heading("Discforge CP");
                 ui.weak(format!("v{VERSION}"));
@@ -513,123 +713,164 @@ impl eframe::App for App {
                     {
                         self.mostra_impostazioni = true;
                     }
+                    if ui
+                        .button("Tema")
+                        .on_hover_text("Passa al tema chiaro o scuro")
+                        .clicked()
+                    {
+                        self.tema_scuro = !self.tema_scuro;
+                    }
                 });
             });
+            ui.add_space(1.0);
+        });
+
+        egui::TopBottomPanel::bottom("stato").show(ctx, |ui| {
+            ui.add_space(1.0);
+            ui.horizontal(|ui| {
+                let (testo, colore) = self.testo_stato();
+                ui.colored_label(colore, testo);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if in_corso || self.progresso > 0.0 {
+                        ui.add(
+                            egui::ProgressBar::new(self.progresso)
+                                .desired_width(240.0)
+                                .show_percentage(),
+                        );
+                    }
+                });
+            });
+            ui.add_space(1.0);
         });
 
         egui::CentralPanel::default().show(ctx, |ui| {
-            ui.vertical_centered(|ui| {
-                disc::mostra(ui, self.disco_angolo, in_corso);
-            });
-            ui.add_space(6.0);
-
-            // Scelta del masterizzatore: letta dal sistema con IMAPI2.
-            ui.horizontal(|ui| {
-                ui.label("Masterizzatore:");
-                if self.masterizzatori.is_empty() {
-                    ui.colored_label(ROSSO, "nessuno rilevato");
-                } else {
-                    let attuale = self.masterizzatori[self.master_idx].nome.clone();
-                    let mut scelta = self.master_idx;
-                    egui::ComboBox::from_id_salt("masterizzatore")
-                        .selected_text(attuale)
-                        .show_ui(ui, |ui| {
-                            for (i, m) in self.masterizzatori.iter().enumerate() {
-                                ui.selectable_value(&mut scelta, i, m.nome.as_str());
-                            }
-                        });
-                    if scelta != self.master_idx {
-                        self.master_idx = scelta;
-                        self.aggiorna_stato_supporto();
-                    }
-                }
-                if ui
-                    .add_enabled(!in_corso, egui::Button::new("Aggiorna"))
-                    .on_hover_text("Cerca di nuovo i masterizzatori collegati")
-                    .clicked()
-                {
-                    self.aggiorna_masterizzatori();
-                }
-            });
-            if self.masterizzatori.is_empty() {
-                ui.colored_label(
-                    ROSSO,
-                    "Nessun masterizzatore trovato. Controlla che l'unità sia collegata \
-                     e accesa, inserisci un disco e premi Aggiorna.",
-                );
-            } else if !self.stato_supporto.is_empty() {
-                ui.weak(&self.stato_supporto);
-            }
-
+            self.intestazione(ui, in_corso);
+            ui.add_space(2.0);
             ui.separator();
 
-            ui.horizontal(|ui| {
-                ui.selectable_value(&mut self.modalita, Modalita::Dati, "Dati");
-                ui.selectable_value(&mut self.modalita, Modalita::Immagine, "Immagine ISO");
-                ui.selectable_value(&mut self.modalita, Modalita::Modifica, "Modifica ISO");
-                ui.selectable_value(&mut self.modalita, Modalita::Copia, "Copia disco");
-            });
-            ui.separator();
+            let larghezza = ui.available_width();
+            let altezza = ui.available_height();
 
             match self.modalita {
+                Modalita::Dati => {
+                    // Due colonne: opzioni a sinistra, file da masterizzare a destra.
+                    let sx = (larghezza * 0.36).clamp(290.0, 380.0);
+                    ui.horizontal_top(|ui| {
+                        ui.allocate_ui_with_layout(
+                            egui::vec2(sx, altezza),
+                            egui::Layout::top_down(egui::Align::Min),
+                            |ui| {
+                                self.opzioni_condivise(ui, occupato, capacita, troppo_grande);
+                                let spazio =
+                                    (ui.available_height() - ALTEZZA_PULSANTI).max(0.0);
+                                ui.add_space(spazio);
+                                ui.horizontal(|ui| {
+                                    self.pulsanti_azione(ui, in_corso, troppo_grande);
+                                });
+                            },
+                        );
+                        ui.separator();
+                        ui.allocate_ui_with_layout(
+                            egui::vec2((larghezza - sx - 18.0).max(220.0), altezza),
+                            egui::Layout::top_down(egui::Align::Min),
+                            |ui| {
+                                ui.horizontal(|ui| {
+                                    if ui.button("Aggiungi file...").clicked() {
+                                        self.aggiungi_file();
+                                    }
+                                    if ui.button("Aggiungi cartella...").clicked() {
+                                        self.aggiungi_cartella();
+                                    }
+                                    let c_selezionate =
+                                        self.voci.iter().any(|v| v.selezionata);
+                                    if ui
+                                        .add_enabled(
+                                            c_selezionate,
+                                            egui::Button::new("Rimuovi"),
+                                        )
+                                        .clicked()
+                                    {
+                                        self.rimuovi_selezionate();
+                                    }
+                                    if ui
+                                        .add_enabled(
+                                            !self.voci.is_empty(),
+                                            egui::Button::new("Svuota"),
+                                        )
+                                        .clicked()
+                                    {
+                                        self.voci.clear();
+                                    }
+                                });
+
+                                let altezza_lista =
+                                    (ui.available_height() - 20.0).max(80.0);
+                                egui::ScrollArea::vertical()
+                                    .max_height(altezza_lista)
+                                    .auto_shrink([false, false])
+                                    .show(ui, |ui| {
+                                        if self.voci.is_empty() {
+                                            ui.weak(
+                                                "Nessun elemento. Aggiungi file o cartelle.",
+                                            );
+                                        }
+                                        for v in self.voci.iter_mut() {
+                                            let icona = if v.cartella {
+                                                "[DIR]"
+                                            } else {
+                                                "[FILE]"
+                                            };
+                                            let testo = format!(
+                                                "{icona} {}  ({})",
+                                                v.nome(),
+                                                formato_byte(v.byte)
+                                            );
+                                            ui.checkbox(&mut v.selezionata, testo);
+                                        }
+                                    });
+                                ui.weak(format!(
+                                    "Totale: {} in {} elementi",
+                                    formato_byte(self.totale_dati()),
+                                    self.voci.len()
+                                ));
+                            },
+                        );
+                    });
+                }
                 Modalita::Immagine => {
+                    self.opzioni_condivise(ui, occupato, capacita, troppo_grande);
+                    ui.add_space(4.0);
                     ui.horizontal(|ui| {
-                        ui.label("File ISO:");
                         if ui.button("Sfoglia...").clicked() {
                             self.seleziona_iso();
                         }
+                        match &self.iso {
+                            Some(p) => {
+                                ui.add(
+                                    egui::Label::new(egui::RichText::new(
+                                        p.display().to_string(),
+                                    )
+                                    .monospace())
+                                    .truncate(),
+                                )
+                                .on_hover_text(p.display().to_string());
+                                ui.weak(formato_byte(self.dimensione_iso));
+                            }
+                            None => {
+                                ui.weak("Nessun file ISO scelto.");
+                            }
+                        }
                     });
-                    if let Some(p) = &self.iso {
-                        ui.monospace(p.display().to_string());
-                        ui.label(format!("Dimensione: {}", formato_byte(self.dimensione_iso)));
-                    }
                     ui.weak("L'immagine viene scritta sul disco così com'è.");
-                }
-                Modalita::Dati => {
+                    let spazio = (ui.available_height() - ALTEZZA_PULSANTI).max(0.0);
+                    ui.add_space(spazio);
                     ui.horizontal(|ui| {
-                        if ui.button("Aggiungi file...").clicked() {
-                            self.aggiungi_file();
-                        }
-                        if ui.button("Aggiungi cartella...").clicked() {
-                            self.aggiungi_cartella();
-                        }
-                        let c_selezionate = self.voci.iter().any(|v| v.selezionata);
-                        if ui
-                            .add_enabled(c_selezionate, egui::Button::new("Rimuovi"))
-                            .clicked()
-                        {
-                            self.rimuovi_selezionate();
-                        }
-                        if ui
-                            .add_enabled(!self.voci.is_empty(), egui::Button::new("Svuota"))
-                            .clicked()
-                        {
-                            self.voci.clear();
-                        }
+                        self.pulsanti_azione(ui, in_corso, troppo_grande);
                     });
-
-                    egui::ScrollArea::vertical()
-                        .max_height(140.0)
-                        .auto_shrink([false, true])
-                        .show(ui, |ui| {
-                            if self.voci.is_empty() {
-                                ui.weak("Nessun elemento. Aggiungi file o cartelle.");
-                            }
-                            for v in self.voci.iter_mut() {
-                                let icona = if v.cartella { "[DIR]" } else { "[FILE]" };
-                                let testo =
-                                    format!("{icona} {}  ({})", v.nome(), formato_byte(v.byte));
-                                ui.checkbox(&mut v.selezionata, testo);
-                            }
-                        });
-
-                    ui.label(format!(
-                        "Totale: {} in {} elementi",
-                        formato_byte(self.totale_dati()),
-                        self.voci.len()
-                    ));
                 }
                 Modalita::Modifica => {
+                    self.opzioni_condivise(ui, occupato, capacita, troppo_grande);
+                    ui.add_space(4.0);
                     ui.horizontal(|ui| {
                         if ui
                             .add_enabled(!in_corso, egui::Button::new("Apri ISO..."))
@@ -672,24 +913,22 @@ impl eframe::App for App {
                         }
                     });
 
-                    if let (Some(origine), Some(lavoro)) =
-                        (&self.iso_sorgente, &self.cartella_lavoro)
-                    {
+                    if let (Some(origine), Some(_)) = (&self.iso_sorgente, &self.cartella_lavoro) {
                         ui.weak(format!(
-                            "Immagine aperta: {} - nomi {} (copia di lavoro in {})",
+                            "Immagine aperta: {} - nomi {}",
                             origine.display(),
                             if self.iso_joliet {
                                 "Joliet"
                             } else {
                                 "ISO 9660, senza Joliet"
                             },
-                            lavoro.display()
                         ));
                         let files = self.voci_iso.iter().filter(|(v, _)| !v.cartella).count();
                         let cartelle = self.voci_iso.len() - files;
+                        let altezza_lista = (ui.available_height() - 26.0).max(80.0);
                         egui::ScrollArea::vertical()
-                            .max_height(150.0)
-                            .auto_shrink([false, true])
+                            .max_height(altezza_lista)
+                            .auto_shrink([false, false])
                             .show(ui, |ui| {
                                 if self.voci_iso.is_empty() {
                                     ui.weak("L'immagine non contiene elementi.");
@@ -707,7 +946,7 @@ impl eframe::App for App {
                                     ui.checkbox(selezionata, testo);
                                 }
                             });
-                        ui.label(format!(
+                        ui.weak(format!(
                             "Contenuto: {} file, {} cartelle, {}",
                             files,
                             cartelle,
@@ -719,10 +958,12 @@ impl eframe::App for App {
                              o aggiungere file e poi salvarla o masterizzarla.",
                         );
                     }
+                    ui.horizontal(|ui| {
+                        self.pulsanti_azione(ui, in_corso, troppo_grande);
+                    });
                 }
                 Modalita::Copia => {
                     ui.horizontal(|ui| {
-                        ui.label("Disco sorgente:");
                         if ui
                             .add_enabled(!in_corso, egui::Button::new("Sfoglia..."))
                             .clicked()
@@ -732,156 +973,20 @@ impl eframe::App for App {
                                 self.stato = Stato::Pronto;
                             }
                         }
+                        match &self.sorgente_copia {
+                            Some(p) => ui.monospace(p.display().to_string()),
+                            None => ui.weak("Scegli l'unità del disco da copiare, per esempio D:\\."),
+                        };
                     });
-                    match &self.sorgente_copia {
-                        Some(p) => ui.monospace(p.display().to_string()),
-                        None => ui.weak("Scegli l'unità del disco da copiare, per esempio D:\\."),
-                    };
                     ui.weak(
                         "I file del disco sorgente vengono scritti sul disco vuoto \
                          del masterizzatore scelto sopra. I dischi audio non sono supportati.",
                     );
+                    ui.horizontal(|ui| {
+                        self.pulsanti_azione(ui, in_corso, troppo_grande);
+                    });
                 }
             }
-
-            if self.modalita != Modalita::Copia {
-                ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    ui.label("Spazio:");
-                    let frazione = (occupato as f32 / capacita as f32).min(1.0);
-                    let colore = if troppo_grande {
-                        ROSSO
-                    } else {
-                        egui::Color32::from_rgb(90, 170, 230)
-                    };
-                    ui.add(
-                        egui::ProgressBar::new(frazione)
-                            .fill(colore)
-                            .text(format!(
-                                "{} / {} ({})",
-                                formato_byte(occupato),
-                                formato_byte(capacita),
-                                self.supporto.nome()
-                            )),
-                    );
-                });
-                ui.horizontal(|ui| {
-                    ui.label("Supporto:");
-                    egui::ComboBox::from_id_salt("supporto")
-                        .selected_text(self.supporto.nome())
-                        .show_ui(ui, |ui| {
-                            for s in [Supporto::Cd, Supporto::Dvd, Supporto::DvdDl, Supporto::Bd] {
-                                ui.selectable_value(&mut self.supporto, s, s.nome());
-                            }
-                        });
-                });
-            }
-
-            // Etichetta e opzioni di scrittura.
-            if self.modalita != Modalita::Copia {
-                ui.add_space(4.0);
-                ui.horizontal(|ui| {
-                    ui.label("Etichetta disco:");
-                    ui.add_enabled(
-                        self.modalita != Modalita::Immagine,
-                        egui::TextEdit::singleline(&mut self.etichetta)
-                            .char_limit(32)
-                            .desired_width(180.0),
-                    );
-                });
-            }
-            if self.modalita == Modalita::Dati {
-                ui.horizontal(|ui| {
-                    ui.label("File system:");
-                    egui::ComboBox::from_id_salt("filesystem")
-                        .selected_text(self.filesystem.nome())
-                        .show_ui(ui, |ui| {
-                            ui.selectable_value(
-                                &mut self.filesystem,
-                                FileSystem::Iso9660Joliet,
-                                FileSystem::Iso9660Joliet.nome(),
-                            );
-                            ui.selectable_value(
-                                &mut self.filesystem,
-                                FileSystem::Udf,
-                                FileSystem::Udf.nome(),
-                            );
-                        });
-                });
-                ui.checkbox(&mut self.multisessione, "Multisessione").on_hover_text(
-                    "Aggiunge una nuova sessione a un disco già scritto, \
-                     senza cancellare le sessioni precedenti.",
-                );
-            }
-            if self.modalita != Modalita::Immagine {
-                ui.checkbox(&mut self.verifica, "Verifica dopo la scrittura");
-            }
-
-            if troppo_grande {
-                ui.colored_label(
-                    ROSSO,
-                    "I dati non entrano nel supporto selezionato",
-                );
-            }
-
-            ui.add_space(10.0);
-            ui.horizontal(|ui| {
-                let serve_masterizzatore = self.modalita != Modalita::Modifica
-                    || self.cartella_lavoro.is_some();
-                let puo_avviare = self.pronto()
-                    && !in_corso
-                    && !troppo_grande
-                    && (!serve_masterizzatore || !self.masterizzatori.is_empty());
-                let etichetta_avvio = match self.modalita {
-                    Modalita::Copia => "Copia",
-                    _ => "Masterizza",
-                };
-                if ui
-                    .add_enabled(puo_avviare, egui::Button::new(etichetta_avvio))
-                    .clicked()
-                {
-                    self.avvia();
-                }
-                if self.modalita == Modalita::Modifica
-                    && ui
-                        .add_enabled(
-                            !in_corso && self.cartella_lavoro.is_some(),
-                            egui::Button::new("Salva ISO..."),
-                        )
-                        .clicked()
-                {
-                    self.salva_iso();
-                }
-                if ui
-                    .add_enabled(in_corso, egui::Button::new("Annulla"))
-                    .clicked()
-                {
-                    self.annulla();
-                }
-                if self.modalita == Modalita::Modifica && self.cartella_lavoro.is_some() {
-                    ui.weak(format!("Disco: {}", self.nome_masterizzatore()));
-                }
-            });
-
-            if in_corso || self.stato != Stato::Pronto {
-                ui.add_space(6.0);
-                ui.add(egui::ProgressBar::new(self.progresso).show_percentage());
-            }
-
-            let testo = match &self.stato {
-                Stato::Pronto => "Pronto".to_string(),
-                Stato::Lavorando => {
-                    if self.fase.is_empty() {
-                        "Avvio...".to_string()
-                    } else {
-                        self.fase.clone()
-                    }
-                }
-                Stato::Completato => "Operazione completata".to_string(),
-                Stato::Errore(e) => format!("Errore: {e}"),
-            };
-            ui.add_space(4.0);
-            ui.label(testo);
         });
 
         egui::Window::new("Impostazioni")
@@ -902,9 +1007,9 @@ impl eframe::App for App {
                 ui.label(format!("Versione {VERSION}"));
                 ui.add_space(6.0);
                 ui.label("Con Discforge CP puoi:");
-                ui.label("- scegliere il masterizzatore rilevato da Windows;");
+                ui.label("- scegliere il masterizzatore rilevato dal sistema;");
                 ui.label("- masterizzare immagini ISO esistenti su CD, DVD o Blu-ray;");
-                ui.label("- creare dischi dati da singoli file o da intere cartelle;");
+                ui.label("- creare nuovi dischi da singoli file o da intere cartelle;");
                 ui.label("- aprire una ISO, modificarla e salvarla o masterizzarla;");
                 ui.label("- scegliere il file system (ISO 9660 con Joliet oppure UDF);");
                 ui.label("- aggiungere una sessione a un disco già scritto (multisessione);");
@@ -917,11 +1022,51 @@ impl eframe::App for App {
     }
 }
 
+#[cfg(test)]
+mod prove {
+    use super::*;
+
+    /// Disegna ogni modalità a due dimensioni di finestra, senza aprire una finestra.
+    #[test]
+    fn l_interfaccia_si_disegna() {
+        let dimensioni = [egui::vec2(1020.0, 620.0), egui::vec2(860.0, 540.0)];
+        for dimensione in dimensioni {
+            for modalita in [
+                Modalita::Dati,
+                Modalita::Immagine,
+                Modalita::Modifica,
+                Modalita::Copia,
+            ] {
+                let ctx = egui::Context::default();
+                let mut app = App::default();
+                app.modalita = modalita;
+                let ingresso = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        dimensione,
+                    )),
+                    ..Default::default()
+                };
+                for _ in 0..2 {
+                    let _ = ctx.run(ingresso.clone(), |ctx| app.mostra(ctx));
+                }
+            }
+        }
+    }
+}
+
 fn main() -> eframe::Result {
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_inner_size([1020.0, 620.0])
+        .with_min_inner_size([860.0, 540.0])
+        .with_title(format!("Discforge CP {VERSION}"));
+    if let Ok(icona) = eframe::icon_data::from_png_bytes(include_bytes!("../assets/discforge-256.png"))
+    {
+        viewport = viewport.with_icon(icona);
+    }
+
     let opzioni = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_inner_size([560.0, 820.0])
-            .with_min_inner_size([480.0, 700.0]),
+        viewport,
         ..Default::default()
     };
 

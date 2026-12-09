@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Discforge CP
+GenericName=Masterizzatore di dischi
+Comment=Crea e masterizza immagini ISO e dischi dati
+Exec=discforge-cp
+Icon=discforge-cp
+Terminal=false
+Categories=Utility;DiscBurning;
+Keywords=iso;cd;dvd;burn;masterizzare;
+StartupWMClass=discforge-cp

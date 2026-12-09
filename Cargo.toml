@@ -1,9 +1,13 @@
 [package]
 name = "discforge-cp"
-version = "1.1.0"
+version = "1.2.0"
 edition = "2021"
-description = "Discforge CP: masterizzatore ISO, dati e copia disco per Windows"
+description = "Discforge CP: crea e masterizza immagini ISO e dischi ottici"
 license = "MIT"
+readme = "README.md"
+repository = "https://github.com/gsepp86/discforge-cp"
+categories = ["utility"]
+keywords = ["iso", "cd", "dvd", "burn", "imapi"]
 
 [dependencies]
 eframe = "0.29"
@@ -18,7 +22,25 @@ windows = { version = "0.62", features = [
     "Win32_UI_Shell",
 ] }
 
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1"
+
 [profile.release]
 opt-level = 3
 lto = true
 strip = true
+
+[package.metadata.deb]
+maintainer = "gsepp86 <gsepp86@users.noreply.github.com>"
+copyright = "2026, gsepp86"
+section = "utils"
+priority = "optional"
+depends = "libc6, libx11-6, libxkbcommon0, libxkbcommon-x11-0, libxi6, libxcursor1, libxrandr2, libwayland-client0, libwayland-cursor0, libwayland-egl1, libgl1, libegl1"
+extended-description = """Discforge CP crea e masterizza dischi ottici.
+Legge le immagini ISO anche su Linux. La scrittura su disco usa IMAPI2
+ed è disponibile solo su Windows."""
+assets = [
+    ["target/release/discforge-cp", "usr/bin/", "755"],
+    ["assets/discforge-256.png", "usr/share/icons/hicolor/256x256/apps/discforge-cp.png", "644"],
+    ["installer/discforge-cp.desktop", "usr/share/applications/discforge-cp.desktop", "644"],
+]
