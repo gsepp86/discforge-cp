@@ -16,7 +16,9 @@ use std::time::Duration;
 
 use windows::core::{BSTR, GUID, HSTRING, Interface, IUnknown, Result as WinResult};
 use windows::Win32::Foundation::VARIANT_BOOL;
-use windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_NORMAL;
+use windows::Win32::Storage::FileSystem::{
+    GetDriveTypeW, GetLogicalDriveStringsW, GetVolumeInformationW, FILE_ATTRIBUTE_NORMAL,
+};
 use windows::Win32::Storage::Imapi::{
     FsiFileSystems, IBurnVerification, IDiscFormat2Data, IDiscFormat2RawCD, IDiscMaster2,
     IDiscRecorder2, IFileSystemImage, IMAPI_BURN_VERIFICATION_LEVEL,
@@ -27,7 +29,10 @@ use windows::Win32::System::Com::{
 };
 use windows::Win32::UI::Shell::SHCreateStreamOnFileEx;
 
-use crate::burn::{self, BurnMsg, Masterizzatore, Sorgente};
+use crate::burn::{self, BurnMsg, Masterizzatore, Sorgente, UnitaOttica};
+
+/// Valore restituito da `GetDriveTypeW` per un'unità a disco ottico.
+const DRIVE_CDROM: u32 = 5;
 
 // Identificativi delle classi COM di IMAPI2 (imapi2.idl e imapi2fs.idl).
 const CLSID_MASTER: GUID = GUID::from_u128(0x2735412E_7F64_5B0F_8F00_5D77AFBE261E);
@@ -101,6 +106,53 @@ pub fn masterizzatori() -> WinResult<Vec<Masterizzatore>> {
     Ok(elenco)
 }
 
+/// Unità ottiche collegate, da usare come dischi sorgente per la copia.
+pub fn unita_ottiche() -> Vec<UnitaOttica> {
+    let mut elenco = Vec::new();
+    let mut buffer = [0u16; 512];
+    let quanti = unsafe { GetLogicalDriveStringsW(Some(&mut buffer)) } as usize;
+    if quanti == 0 || quanti > buffer.len() {
+        return elenco;
+    }
+    let mut inizio = 0;
+    for i in 0..quanti {
+        if buffer[i] != 0 {
+            continue;
+        }
+        if inizio == i {
+            break;
+        }
+        let radice = String::from_utf16_lossy(&buffer[inizio..i]);
+        inizio = i + 1;
+        let nome = HSTRING::from(radice.as_str());
+        if unsafe { GetDriveTypeW(&nome) } != DRIVE_CDROM {
+            continue;
+        }
+        let mut etichetta = [0u16; 261];
+        let volume = unsafe {
+            GetVolumeInformationW(
+                &nome,
+                Some(&mut etichetta),
+                None,
+                None,
+                None,
+                None,
+            )
+            .ok()
+            .map(|_| {
+                let fine = etichetta.iter().position(|c| *c == 0).unwrap_or(0);
+                String::from_utf16_lossy(&etichetta[..fine])
+            })
+            .unwrap_or_default()
+        };
+        elenco.push(UnitaOttica {
+            percorso: PathBuf::from(&radice),
+            nome: volume,
+        });
+    }
+    elenco
+}
+
 fn giga(settori: i32) -> String {
     format!("{:.2} GB", settori.max(0) as f64 * 2048.0 / 1e9)
 }
@@ -133,6 +185,7 @@ enum Voci {
 pub fn esegui(
     sorgente: &Sorgente,
     masterizzatore: &str,
+    settori: Option<i32>,
     annulla: &AtomicBool,
     tx: &Sender<BurnMsg>,
 ) -> Result<(), String> {
@@ -141,7 +194,7 @@ pub fn esegui(
         apri_recorder(masterizzatore).map_err(|e| format!("Masterizzatore non disponibile: {e}"))?;
 
     match sorgente {
-        Sorgente::Immagine(percorso) => scrivi_immagine(&recorder, percorso, tx),
+        Sorgente::Immagine(percorso) => scrivi_immagine(&recorder, percorso, settori, tx),
         Sorgente::Dati {
             voci,
             etichetta,
@@ -155,6 +208,8 @@ pub fn esegui(
             *udf,
             *multisessione,
             *verifica,
+            settori,
+            "Creazione del file system...",
             annulla,
             tx,
         ),
@@ -171,6 +226,8 @@ pub fn esegui(
             *udf,
             *multisessione,
             *verifica,
+            settori,
+            "Creazione del file system...",
             annulla,
             tx,
         ),
@@ -190,6 +247,8 @@ pub fn esegui(
                 false,
                 false,
                 *verifica,
+                settori,
+                "Copia disco in corso...",
                 annulla,
                 tx,
             )
@@ -205,10 +264,12 @@ fn scrivi_dati(
     udf: bool,
     multisessione: bool,
     verifica: bool,
+    settori: Option<i32>,
+    fase_iniziale: &str,
     annulla: &AtomicBool,
     tx: &Sender<BurnMsg>,
 ) -> Result<(), String> {
-    let _ = tx.send(BurnMsg::Fase("Creazione del file system...".into()));
+    let _ = tx.send(BurnMsg::Fase(fase_iniziale.into()));
     let _ = tx.send(BurnMsg::Progresso(0.05));
 
     let fsi: IFileSystemImage =
@@ -256,6 +317,12 @@ fn scrivi_dati(
         writer
             .SetRecorder(recorder)
             .map_err(|e| format!("Il masterizzatore non accetta la scrittura: {e}"))?;
+    }
+
+    if let Some(velocita) = settori {
+        unsafe {
+            let _ = writer.SetWriteSpeed(velocita, VARIANT_BOOL::from(false));
+        }
     }
 
     if multisessione {
@@ -314,6 +381,7 @@ fn scrivi_dati(
 fn scrivi_immagine(
     recorder: &IDiscRecorder2,
     percorso: &Path,
+    settori: Option<i32>,
     tx: &Sender<BurnMsg>,
 ) -> Result<(), String> {
     let _ = tx.send(BurnMsg::Fase("Apertura dell'immagine ISO...".into()));
@@ -338,6 +406,12 @@ fn scrivi_immagine(
         writer
             .SetRecorder(recorder)
             .map_err(|e| format!("Il masterizzatore non accetta la scrittura: {e}"))?;
+    }
+
+    if let Some(velocita) = settori {
+        unsafe {
+            let _ = writer.SetWriteSpeed(velocita, VARIANT_BOOL::from(false));
+        }
     }
 
     let _ = tx.send(BurnMsg::Fase("Preparazione del disco...".into()));

@@ -125,9 +125,12 @@ jobs:
             ## Discforge CP v${{ steps.versione.outputs.valore }}
 
             ### Novità
-            - Interfaccia compatta, pensata per l'uso in orizzontale.
-            - Nuovo disco: opzioni a sinistra e file da masterizzare a destra.
-            - Nuova icona dell'app, usata anche dal programma e dall'installer.
+            - Carattere un poco più grande e controlli più marcati.
+            - Impostazioni: scelta del tema predefinito, ricordato all'avvio.
+            - Copia disco: elenco delle unità ottiche e del masterizzatore, da scegliere
+              se ce n'è più di uno.
+            - Durante la copia compare la scritta "Copia disco in corso".
+            - Scelta della velocità di scrittura, da 1x a 48x.
             - Installer per Windows e pacchetto `.deb` per Linux.
 
             ### File

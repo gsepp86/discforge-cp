@@ -1,4 +1,4 @@
-# Discforge CP 1.2
+# Discforge CP 1.3
 
 Discforge CP è un masterizzatore di dischi scritto in Rust. Masterizza su Windows con
 IMAPI2; su Linux legge e scrive le immagini ISO.
@@ -16,10 +16,14 @@ IMAPI2; su Linux legge e scrive le immagini ISO.
 - Modalità **Modifica ISO**: apertura di una ISO, elenco del contenuto, rimozione di file e
   cartelle, aggiunta di nuovi elementi, modifica dell'etichetta; il risultato si può salvare
   come nuova ISO oppure masterizzare.
-- Modalità **Copia disco**: copia dei file di un disco sorgente su un disco vuoto.
+- Modalità **Copia disco**: elenco delle unità ottiche trovate, con il masterizzatore
+  di destinazione; ogni unità si può scegliere se ce n'è più di una.
+- Scelta della **velocità di scrittura** (da 1x a 48x, oppure automatica).
 - Controllo della capacità in base al supporto (CD, DVD, DVD DL, Blu-ray).
 - Masterizzazione in thread separato, con fasi, progresso e annullamento.
-- Impostazioni (ingranaggio in alto a destra): tema chiaro/scuro e sezione Info.
+- Impostazioni (ingranaggio in alto a destra): **tema predefinito** (chiaro o scuro,
+  ricordato all'avvio) e sezione Info.
+- Carattere e controlli un poco più grandi, per leggere meglio anche in orizzontale.
 
 ## Stato
 La scrittura dei dischi è reale solo su Windows: usa IMAPI2 (`IFileSystemImage`,
@@ -38,9 +42,9 @@ Limiti noti:
 - Per una ISO più grande di 4 GB per singolo file servirebbe UDF.
 
 ## Installazione
-- **Windows**: `DiscforgeCP-1.2.0-setup.exe` installa il programma, l'icona nel menu Start
+- **Windows**: `DiscforgeCP-1.3.0-setup.exe` installa il programma, l'icona nel menu Start
   e il collegamento sul desktop (facoltativo). In alternativa si può usare `discforge-cp.exe`.
-- **Linux (Debian e Ubuntu)**: `sudo apt install ./discforge-cp_1.2.0_amd64.deb`.
+- **Linux (Debian e Ubuntu)**: `sudo apt install ./discforge-cp_1.3.0_amd64.deb`.
 
 ## Compilazione
     cargo run --release

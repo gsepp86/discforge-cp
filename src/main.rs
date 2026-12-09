@@ -14,8 +14,11 @@ const VERSION: &str = env!("CARGO_PKG_VERSION");
 const OVERHEAD: f64 = 1.03;
 const ROSSO: egui::Color32 = egui::Color32::from_rgb(230, 90, 90);
 const BLU: egui::Color32 = egui::Color32::from_rgb(90, 170, 230);
+const ACCENTO: egui::Color32 = egui::Color32::from_rgb(70, 145, 215);
 /// Spazio riservato ai pulsanti in fondo alla colonna delle opzioni.
-const ALTEZZA_PULSANTI: f32 = 34.0;
+const ALTEZZA_PULSANTI: f32 = 38.0;
+/// Velocità di scrittura proposte, come multipli della velocità base del supporto.
+const VELOCITA: [u32; 8] = [1, 2, 4, 8, 16, 24, 32, 48];
 
 #[derive(Clone, Copy, PartialEq)]
 enum Supporto {
@@ -98,10 +101,14 @@ struct App {
     mostra_impostazioni: bool,
     modalita: Modalita,
     supporto: Supporto,
-    // Masterizzatori
+        // Masterizzatori
     masterizzatori: Vec<burn::Masterizzatore>,
     master_idx: usize,
     stato_supporto: String,
+    // Velocità di scrittura: None usa quella massima del supporto
+    velocita: Option<u32>,
+    // Unità ottiche usate come disco sorgente
+    unita_ottiche: Vec<burn::UnitaOttica>,
     // Modalità immagine
     iso: Option<PathBuf>,
     dimensione_iso: u64,
@@ -131,13 +138,15 @@ struct App {
 impl Default for App {
     fn default() -> Self {
         let mut app = Self {
-            tema_scuro: true,
+            tema_scuro: leggi_tema_predefinito().unwrap_or(true),
             mostra_impostazioni: false,
             modalita: Modalita::Dati,
             supporto: Supporto::Dvd,
             masterizzatori: Vec::new(),
             master_idx: 0,
             stato_supporto: String::new(),
+            velocita: None,
+            unita_ottiche: Vec::new(),
             iso: None,
             dimensione_iso: 0,
             voci: Vec::new(),
@@ -158,6 +167,7 @@ impl Default for App {
             disco_velocita: 0.0,
         };
         app.aggiorna_masterizzatori();
+        app.aggiorna_unita();
         app
     }
 }
@@ -169,6 +179,28 @@ impl App {
             self.master_idx = 0;
         }
         self.aggiorna_stato_supporto();
+    }
+
+    fn aggiorna_unita(&mut self) {
+        self.unita_ottiche = burn::unita_ottiche();
+        let valida = self
+            .sorgente_copia
+            .as_ref()
+            .map(|p| self.unita_ottiche.iter().any(|u| &u.percorso == p))
+            .unwrap_or(false);
+        if !valida {
+            self.sorgente_copia = self.unita_ottiche.first().map(|u| u.percorso.clone());
+        }
+    }
+
+    /// Velocità richiesta in settori al secondo, secondo il supporto scelto.
+    fn settori_al_secondo(&self) -> Option<i32> {
+        let base: i32 = match self.supporto {
+            Supporto::Cd => 75,
+            Supporto::Dvd | Supporto::DvdDl => 680,
+            Supporto::Bd => 2195,
+        };
+        self.velocita.map(|v| base * v as i32)
     }
 
     fn aggiorna_stato_supporto(&mut self) {
@@ -356,6 +388,7 @@ impl App {
                 destinazione,
             },
             String::new(),
+            None,
         ));
         self.progresso = 0.0;
         self.fase = String::new();
@@ -426,7 +459,8 @@ impl App {
             self.stato = Stato::Errore("Nessun masterizzatore selezionato".into());
             return;
         };
-        self.job = Some(BurnJob::start(sorgente, master));
+        let settori = self.settori_al_secondo();
+        self.job = Some(BurnJob::start(sorgente, master, settori));
         self.progresso = 0.0;
         self.fase = String::new();
         self.stato = Stato::Lavorando;
@@ -485,6 +519,7 @@ impl App {
     fn pulsanti_azione(&mut self, ui: &mut egui::Ui, in_corso: bool, troppo_grande: bool) {
         let serve_masterizzatore =
             self.modalita != Modalita::Modifica || self.cartella_lavoro.is_some();
+
         let puo_avviare = self.pronto()
             && !in_corso
             && !troppo_grande
@@ -538,7 +573,54 @@ impl App {
         }
     }
 
-    /// Opzioni comuni: supporto, etichetta, spazio, verifica.
+    /// Riga per scegliere la velocità di scrittura.
+    fn scelta_velocita(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            ui.label("Velocità:");
+            let testo = match self.velocita {
+                None => "Automatica".to_string(),
+                Some(v) => format!("{v}x"),
+            };
+            egui::ComboBox::from_id_salt("velocita")
+                .selected_text(testo)
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut self.velocita, None, "Automatica");
+                    for v in VELOCITA {
+                        ui.selectable_value(&mut self.velocita, Some(v), format!("{v}x"));
+                    }
+                });
+        })
+        .response
+        .on_hover_text("Automatica usa la velocità più alta che il supporto permette");
+    }
+
+    /// Combo del masterizzatore: si può scegliere se ce n'è più di uno.
+    fn combo_masterizzatore(&mut self, ui: &mut egui::Ui) {
+        if self.masterizzatori.is_empty() {
+            ui.colored_label(ROSSO, "nessuno");
+            return;
+        }
+        if self.masterizzatori.len() == 1 {
+            ui.label(self.masterizzatori[0].nome.clone());
+            return;
+        }
+        let attuale = self.masterizzatori[self.master_idx].nome.clone();
+        let mut scelta = self.master_idx;
+        egui::ComboBox::from_id_salt("masterizzatore")
+            .selected_text(attuale)
+            .width(230.0)
+            .show_ui(ui, |ui| {
+                for (i, m) in self.masterizzatori.iter().enumerate() {
+                    ui.selectable_value(&mut scelta, i, m.nome.as_str());
+                }
+            });
+        if scelta != self.master_idx {
+            self.master_idx = scelta;
+            self.aggiorna_stato_supporto();
+        }
+    }
+
+    /// Opzioni comuni: etichetta, supporto, spazio, velocità, verifica.
     fn opzioni_condivise(
         &mut self,
         ui: &mut egui::Ui,
@@ -546,6 +628,7 @@ impl App {
         capacita: u64,
         troppo_grande: bool,
     ) {
+        self.scelta_velocita(ui);
         if self.modalita != Modalita::Copia {
             ui.horizontal(|ui| {
                 ui.label("Etichetta:");
@@ -604,24 +687,7 @@ impl App {
             ui.vertical(|ui| {
                 ui.horizontal(|ui| {
                     ui.label("Masterizzatore:");
-                    if self.masterizzatori.is_empty() {
-                        ui.colored_label(ROSSO, "nessuno");
-                    } else {
-                        let attuale = self.masterizzatori[self.master_idx].nome.clone();
-                        let mut scelta = self.master_idx;
-                        egui::ComboBox::from_id_salt("masterizzatore")
-                            .selected_text(attuale)
-                            .width(230.0)
-                            .show_ui(ui, |ui| {
-                                for (i, m) in self.masterizzatori.iter().enumerate() {
-                                    ui.selectable_value(&mut scelta, i, m.nome.as_str());
-                                }
-                            });
-                        if scelta != self.master_idx {
-                            self.master_idx = scelta;
-                            self.aggiorna_stato_supporto();
-                        }
-                    }
+                    self.combo_masterizzatore(ui);
                     if ui
                         .add_enabled(!in_corso, egui::Button::new("Aggiorna"))
                         .on_hover_text("Cerca di nuovo i masterizzatori collegati")
@@ -632,7 +698,7 @@ impl App {
                 });
 
                 ui.add_space(2.0);
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     ui.selectable_value(&mut self.modalita, Modalita::Dati, "Nuovo disco");
                     ui.selectable_value(&mut self.modalita, Modalita::Immagine, "Immagine ISO");
                     ui.selectable_value(&mut self.modalita, Modalita::Modifica, "Modifica ISO");
@@ -659,6 +725,88 @@ impl App {
     }
 }
 
+/// Stile comune: carattere un poco più grande e più spazio tra i controlli.
+fn stile_interfaccia() -> egui::Style {
+    let mut stile = egui::Style::default();
+    stile.text_styles = [
+        (egui::TextStyle::Small, egui::FontId::proportional(13.0)),
+        (egui::TextStyle::Body, egui::FontId::proportional(15.5)),
+        (egui::TextStyle::Button, egui::FontId::proportional(15.5)),
+        (egui::TextStyle::Heading, egui::FontId::proportional(22.0)),
+        (egui::TextStyle::Monospace, egui::FontId::monospace(14.5)),
+    ]
+    .into();
+    stile.spacing.item_spacing = egui::vec2(8.0, 7.0);
+    stile.spacing.button_padding = egui::vec2(9.0, 4.0);
+    stile.spacing.interact_size.y = 27.0;
+    stile
+}
+
+/// Colori del tema, con bordi e selezioni più marcati.
+fn stile_visuale(tema_scuro: bool) -> egui::Visuals {
+    let mut v = if tema_scuro {
+        egui::Visuals::dark()
+    } else {
+        egui::Visuals::light()
+    };
+    let bordo = if tema_scuro {
+        egui::Color32::from_gray(110)
+    } else {
+        egui::Color32::from_gray(140)
+    };
+    v.selection.bg_fill = ACCENTO;
+    v.selection.stroke = egui::Stroke::new(1.0, egui::Color32::WHITE);
+    v.widgets.noninteractive.bg_stroke = egui::Stroke::new(1.0, bordo);
+    let colore_testo = v.widgets.inactive.fg_stroke.color;
+    v.widgets.inactive.bg_stroke = egui::Stroke::new(1.0, bordo);
+    v.widgets.inactive.fg_stroke = egui::Stroke::new(1.0, colore_testo);
+    v.widgets.inactive.rounding = egui::Rounding::same(4.0);
+    v.widgets.open.bg_stroke = egui::Stroke::new(1.0, bordo);
+    v.widgets.open.fg_stroke = egui::Stroke::new(1.0, colore_testo);
+    v.widgets.open.rounding = egui::Rounding::same(4.0);
+    v.widgets.hovered.bg_stroke = egui::Stroke::new(1.5, ACCENTO);
+    v.widgets.active.bg_stroke = egui::Stroke::new(2.0, ACCENTO);
+    v
+}
+
+/// File che ricorda il tema predefinito.
+fn percorso_impostazioni() -> Option<PathBuf> {
+    #[cfg(windows)]
+    let base = std::env::var_os("APPDATA").map(PathBuf::from);
+    #[cfg(not(windows))]
+    let base = std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")));
+    base.map(|b| b.join("discforge-cp").join("impostazioni.txt"))
+}
+
+fn leggi_tema_predefinito() -> Option<bool> {
+    let testo = std::fs::read_to_string(percorso_impostazioni()?).ok()?;
+    for riga in testo.lines() {
+        match riga.trim() {
+            "tema=scuro" => return Some(true),
+            "tema=chiaro" => return Some(false),
+            _ => {}
+        }
+    }
+    None
+}
+
+fn salva_tema_predefinito(tema_scuro: bool) {
+    let Some(percorso) = percorso_impostazioni() else {
+        return;
+    };
+    if let Some(cartella) = percorso.parent() {
+        let _ = std::fs::create_dir_all(cartella);
+    }
+    let testo = if tema_scuro {
+        "tema=scuro\n"
+    } else {
+        "tema=chiaro\n"
+    };
+    let _ = std::fs::write(percorso, testo);
+}
+
 fn formato_byte(b: u64) -> String {
     if b >= 1_000_000_000 {
         format!("{:.2} GB", b as f64 / 1e9)
@@ -678,11 +826,8 @@ impl eframe::App for App {
 impl App {
     /// Disegna tutta l'interfaccia. Separata da `update` per poterla provare senza finestra.
     fn mostra(&mut self, ctx: &egui::Context) {
-        ctx.set_visuals(if self.tema_scuro {
-            egui::Visuals::dark()
-        } else {
-            egui::Visuals::light()
-        });
+        ctx.set_style(stile_interfaccia());
+        ctx.set_visuals(stile_visuale(self.tema_scuro));
 
         self.aggiorna_job();
 
@@ -719,6 +864,7 @@ impl App {
                         .clicked()
                     {
                         self.tema_scuro = !self.tema_scuro;
+                        salva_tema_predefinito(self.tema_scuro);
                     }
                 });
             });
@@ -764,7 +910,7 @@ impl App {
                                 let spazio =
                                     (ui.available_height() - ALTEZZA_PULSANTI).max(0.0);
                                 ui.add_space(spazio);
-                                ui.horizontal(|ui| {
+                                ui.horizontal_wrapped(|ui| {
                                     self.pulsanti_azione(ui, in_corso, troppo_grande);
                                 });
                             },
@@ -864,7 +1010,7 @@ impl App {
                     ui.weak("L'immagine viene scritta sul disco così com'è.");
                     let spazio = (ui.available_height() - ALTEZZA_PULSANTI).max(0.0);
                     ui.add_space(spazio);
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         self.pulsanti_azione(ui, in_corso, troppo_grande);
                     });
                 }
@@ -958,14 +1104,50 @@ impl App {
                              o aggiungere file e poi salvarla o masterizzarla.",
                         );
                     }
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         self.pulsanti_azione(ui, in_corso, troppo_grande);
                     });
                 }
                 Modalita::Copia => {
                     ui.horizontal(|ui| {
+                        ui.label("Disco sorgente:");
+                        if self.unita_ottiche.is_empty() {
+                            match &self.sorgente_copia {
+                                Some(p) => {
+                                    ui.monospace(p.display().to_string());
+                                }
+                                None => {
+                                    ui.colored_label(ROSSO, "nessuna unità ottica trovata");
+                                }
+                            }
+                        } else {
+                            let scelto = self
+                                .sorgente_copia
+                                .as_ref()
+                                .and_then(|p| self.unita_ottiche.iter().find(|u| &u.percorso == p))
+                                .map(|u| u.etichetta())
+                                .unwrap_or_else(|| "Scegli un'unità".into());
+                            let mut scelta = self.sorgente_copia.clone();
+                            egui::ComboBox::from_id_salt("sorgente_copia")
+                                .selected_text(scelto)
+                                .width(250.0)
+                                .show_ui(ui, |ui| {
+                                    for u in &self.unita_ottiche {
+                                        ui.selectable_value(
+                                            &mut scelta,
+                                            Some(u.percorso.clone()),
+                                            u.etichetta(),
+                                        );
+                                    }
+                                });
+                            if scelta != self.sorgente_copia {
+                                self.sorgente_copia = scelta;
+                                self.stato = Stato::Pronto;
+                            }
+                        }
                         if ui
                             .add_enabled(!in_corso, egui::Button::new("Sfoglia..."))
+                            .on_hover_text("Scegli una cartella con i file del disco sorgente")
                             .clicked()
                         {
                             if let Some(p) = rfd::FileDialog::new().pick_folder() {
@@ -973,16 +1155,24 @@ impl App {
                                 self.stato = Stato::Pronto;
                             }
                         }
-                        match &self.sorgente_copia {
-                            Some(p) => ui.monospace(p.display().to_string()),
-                            None => ui.weak("Scegli l'unità del disco da copiare, per esempio D:\\."),
-                        };
+                        if ui
+                            .add_enabled(!in_corso, egui::Button::new("Aggiorna"))
+                            .on_hover_text("Cerca di nuovo i masterizzatori e le unità ottiche")
+                            .clicked()
+                        {
+                            self.aggiorna_masterizzatori();
+                            self.aggiorna_unita();
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label("Masterizzatore:");
+                        self.combo_masterizzatore(ui);
                     });
                     ui.weak(
                         "I file del disco sorgente vengono scritti sul disco vuoto \
-                         del masterizzatore scelto sopra. I dischi audio non sono supportati.",
+                         del masterizzatore scelto. I dischi audio non sono supportati.",
                     );
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         self.pulsanti_azione(ui, in_corso, troppo_grande);
                     });
                 }
@@ -994,11 +1184,17 @@ impl App {
             .collapsible(false)
             .resizable(false)
             .show(ctx, |ui| {
-                ui.heading("Tema");
+                ui.heading("Tema predefinito");
+                let mut scelta = self.tema_scuro;
                 ui.horizontal(|ui| {
-                    ui.radio_value(&mut self.tema_scuro, true, "Scuro");
-                    ui.radio_value(&mut self.tema_scuro, false, "Chiaro");
+                    ui.radio_value(&mut scelta, true, "Scuro");
+                    ui.radio_value(&mut scelta, false, "Chiaro");
                 });
+                ui.weak("Il tema predefinito si applica all'avvio del programma.");
+                if scelta != self.tema_scuro {
+                    self.tema_scuro = scelta;
+                    salva_tema_predefinito(scelta);
+                }
 
                 ui.separator();
 

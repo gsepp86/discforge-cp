@@ -18,6 +18,27 @@ pub struct Masterizzatore {
     pub nome: String,
 }
 
+/// Un'unità ottica collegata al computer, usata come disco sorgente.
+#[derive(Clone)]
+pub struct UnitaOttica {
+    /// Percorso dell'unità, per esempio `D:\\`.
+    pub percorso: PathBuf,
+    /// Nome del volume, se leggibile.
+    pub nome: String,
+}
+
+impl UnitaOttica {
+    /// Testo mostrato nella lista delle unità.
+    pub fn etichetta(&self) -> String {
+        let percorso = self.percorso.display().to_string();
+        if self.nome.trim().is_empty() {
+            percorso
+        } else {
+            format!("{} ({})", self.nome.trim(), percorso)
+        }
+    }
+}
+
 pub enum BurnMsg {
     Progresso(f32),
     Fase(String),
@@ -64,13 +85,15 @@ pub struct BurnJob {
 }
 
 impl BurnJob {
-    pub fn start(sorgente: Sorgente, masterizzatore: String) -> Self {
+    /// `settori` è la velocità richiesta in settori al secondo; `None` usa la
+    /// velocità più alta che il supporto permette.
+    pub fn start(sorgente: Sorgente, masterizzatore: String, settori: Option<i32>) -> Self {
         let (tx, rx) = mpsc::channel();
         let annulla = Arc::new(AtomicBool::new(false));
         let flag = annulla.clone();
 
         thread::spawn(move || {
-            let esito = esegui(&sorgente, &masterizzatore, &flag, &tx);
+            let esito = esegui(&sorgente, &masterizzatore, settori, &flag, &tx);
             let _ = tx.send(BurnMsg::Fine(esito));
         });
 
@@ -79,6 +102,18 @@ impl BurnJob {
 
     pub fn annulla(&self) {
         self.annulla.store(true, Ordering::Relaxed);
+    }
+}
+
+/// Elenco delle unità ottiche collegate (i dischi sorgente possibili).
+pub fn unita_ottiche() -> Vec<UnitaOttica> {
+    #[cfg(windows)]
+    {
+        imapi::unita_ottiche()
+    }
+    #[cfg(not(windows))]
+    {
+        Vec::new()
     }
 }
 
@@ -151,6 +186,7 @@ pub fn copia_in(origine: &Path, destinazione: &Path) -> Result<(), String> {
 fn esegui(
     sorgente: &Sorgente,
     masterizzatore: &str,
+    settori: Option<i32>,
     annulla: &AtomicBool,
     tx: &mpsc::Sender<BurnMsg>,
 ) -> Result<(), String> {
@@ -179,11 +215,11 @@ fn esegui(
             }
             #[cfg(windows)]
             {
-                imapi::esegui(sorgente, masterizzatore, annulla, tx)
+                imapi::esegui(sorgente, masterizzatore, settori, annulla, tx)
             }
             #[cfg(not(windows))]
             {
-                let _ = (sorgente, masterizzatore, annulla, tx);
+                let _ = (sorgente, masterizzatore, settori, annulla, tx);
                 Err("La masterizzazione è disponibile solo su Windows".into())
             }
         }
