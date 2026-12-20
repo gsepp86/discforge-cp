@@ -1,5 +1,9 @@
 # Discforge CP 1.3
 
+## Anteprima
+
+![Interfaccia di Discforge CP](docs/screenshots/interfaccia.png)
+
 Discforge CP è un masterizzatore di dischi scritto in Rust. Masterizza su Windows con
 IMAPI2; su Linux legge e scrive le immagini ISO.
 
