@@ -1,5 +1,7 @@
 # Discforge CP 1.3
 
+🇬🇧 [English version](README.en.md)
+
 #### Se vuoi sostenere il mio lavoro, premi il pulsante qui sotto per donare una somma a tua scelta. 
 #### Ti ringrazio se lo farai! 😉
 
