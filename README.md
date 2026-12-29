@@ -64,6 +64,6 @@ La pipeline GitHub `rust.yml` compila e prova il programma su Windows. La pipeli
 `release.yml` crea l'installer per Windows e il pacchetto `.deb` per Linux e li pubblica
 in una release GitHub quando arriva un tag `v*`.
 
-Se vuoi sostenere il mio lavoro, premi il pulsante qui sotto per donare una somma a tua scelta. Ti ringrazio se sostieni i miei progetti!
+Se vuoi sostenere il mio lavoro, premi il pulsante qui sotto per donare una somma a tua scelta. Ti ringrazio se lo farai! 😉
 
 <a href="https://paypal.me/PeppeCP"><img src="https://img.shields.io/badge/Donate-PayPal-blue.svg?logo=paypal&style=for-the-badge" alt="Donate via PayPal" width="220"></a>
