@@ -3,7 +3,7 @@
 ;   ISCC.exe installer\discforge-cp.iss
 
 #define MyAppName "Discforge CP"
-#define MyAppVersion "1.2.0"
+#define MyAppVersion "1.3.1"
 #define MyAppPublisher "Discforge CP"
 #define MyAppExeName "discforge-cp.exe"
 ; Cartella del repository: lo script sta in installer\.

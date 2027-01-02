@@ -1,4 +1,4 @@
-# Discforge CP 1.3
+# Discforge CP 1.3.1
 
 🇬🇧 [English version](README.en.md)
 
@@ -54,9 +54,9 @@ Limiti noti:
 - Per una ISO più grande di 4 GB per singolo file servirebbe UDF.
 
 ## Installazione
-- **Windows**: `DiscforgeCP-1.3.0-setup.exe` installa il programma, l'icona nel menu Start
+- **Windows**: `DiscforgeCP-1.3.1-setup.exe` installa il programma, l'icona nel menu Start
   e il collegamento sul desktop (facoltativo). In alternativa si può usare `discforge-cp.exe`.
-- **Linux (Debian e Ubuntu)**: `sudo apt install ./discforge-cp_1.3.0_amd64.deb`.
+- **Linux (Debian e Ubuntu)**: `sudo apt install ./discforge-cp_1.3.1_amd64.deb`.
 
 ## Compilazione
     cargo run --release
